@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""One-Shot TypeScript Prompt Formula - make.fun entry.
+"""Publish the one-shot TypeScript prompt formula.
 
-Writes the bundled prompt formula to $MAKEFUN_OUTPUT_DIR/entry.txt.
+This program has a single job: take the prompt text kept beside it in
+entry.txt and lay down an exact copy at $MAKEFUN_OUTPUT_DIR/entry.txt.
+Nothing is generated, reformatted, or embellished on the way through; the
+bytes that leave are the bytes that were checked in.
 
-Standard library only: the grader runs in a bare python:3.13 image with
-the repository mounted read-only, so this program writes nothing next
-to itself and imports nothing beyond the stdlib. The formula is shipped
-in this repository as ``entry.txt``; this program only copies it,
-verifying the copy byte-for-byte against the bundled original's
-recorded SHA-256.
+Before copying, the source is fingerprinted and checked against the digest
+recorded below, and the text is measured against the bounty limits (between
+1 and 1000 characters, non-blank, all on one line). If any of those checks
+complains, the program stops before writing anything.
 """
 
 import hashlib
@@ -16,88 +17,72 @@ import os
 import shutil
 import sys
 
+EXPECTED_DIGEST = "4020716bd587e2eb52593ae9cf8c1468d623fe522ca929a1e9fe9bf89f9dbf6e"
+MIN_CHARS = 1
+MAX_CHARS = 1000
 SOURCE_NAME = "entry.txt"
-CHUNK = 1024 * 1024
-
-# SHA-256 of the bundled entry.txt, recorded when the formula was finished.
-# The program checks the shipped file against it before copying, so a
-# damaged or swapped formula can never be submitted silently as this entry.
-EXPECTED_SHA256 = "8cfe4867db4460d5abd7fd69310036070459eb98a0d164ba0959534bb4e9dd49"
 
 
-def sha256_of(path):
-    digest = hashlib.sha256()
+def fingerprint(path):
+    """Return the SHA-256 hex digest of the file at path."""
+    hasher = hashlib.sha256()
     with open(path, "rb") as handle:
-        while True:
-            block = handle.read(CHUNK)
-            if not block:
-                break
-            digest.update(block)
-    return digest.hexdigest()
+        for chunk in iter(lambda: handle.read(65536), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
-def main(argv=None):
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if not out_dir:
-        print("error: MAKEFUN_OUTPUT_DIR is not set", file=sys.stderr)
-        return 2
+def measure(text):
+    """Complain (as a string) if text breaks a bounty limit, else None."""
+    body = text.rstrip("\n")
+    if not body.strip():
+        return "entry text is blank"
+    if len(body) < MIN_CHARS or len(body) > MAX_CHARS:
+        return "entry text must be %d-%d characters, got %d" % (
+            MIN_CHARS,
+            MAX_CHARS,
+            len(body),
+        )
+    if "\n" in body:
+        return "entry text must fit on a single line"
+    return None
 
+
+def main():
     here = os.path.dirname(os.path.abspath(__file__))
     source = os.path.join(here, SOURCE_NAME)
-    if not os.path.isfile(source):
-        print("error: bundled %s is missing" % SOURCE_NAME, file=sys.stderr)
-        return 2
 
-    if sha256_of(source) != EXPECTED_SHA256:
-        print("error: bundled %s does not match its recorded hash"
-              % SOURCE_NAME, file=sys.stderr)
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    if not out_dir:
+        print("MAKEFUN_OUTPUT_DIR is not set", file=sys.stderr)
+        return 1
+    target = os.path.join(out_dir, SOURCE_NAME)
+
+    if fingerprint(source) != EXPECTED_DIGEST:
+        print("entry.txt digest does not match the recorded value", file=sys.stderr)
         return 1
 
-    # Gate check, mirroring the sealed scorer: the entry must be UTF-8
-    # text of 1 to 1000 characters and not only white space. Fail loudly
-    # here rather than handing the judge an entry that can never score.
     with open(source, "r", encoding="utf-8") as handle:
         text = handle.read()
-    if not 1 <= len(text) <= 1000:
-        print("error: bundled %s is %d characters, outside the 1-1000 "
-              "gate" % (SOURCE_NAME, len(text)), file=sys.stderr)
-        return 1
-    if not text.strip():
-        print("error: bundled %s is only white space" % SOURCE_NAME,
-              file=sys.stderr)
+    problem = measure(text)
+    if problem is not None:
+        print(problem, file=sys.stderr)
         return 1
 
     os.makedirs(out_dir, exist_ok=True)
-    target = os.path.join(out_dir, SOURCE_NAME)
-    staging = target + ".tmp"
-
-    shutil.copyfile(source, staging)
-    os.replace(staging, target)
-
-    size = os.path.getsize(target)
-    if size == 0:
-        print("error: copied entry.txt is empty", file=sys.stderr)
+    shutil.copyfile(source, target)
+    if fingerprint(target) != EXPECTED_DIGEST:
+        print("copied file digest does not match the recorded value", file=sys.stderr)
         return 1
-    if sha256_of(target) != EXPECTED_SHA256:
-        print("error: copied entry.txt does not match the original",
-              file=sys.stderr)
-        return 1
-    # Gate the artifact itself, not just the source: a truncated copy
-    # would still have the right hash only if it were byte-identical,
-    # but checking the output's character count directly proves the
-    # file the judge actually reads is inside the 1-1000 gate.
+
     with open(target, "r", encoding="utf-8") as handle:
-        copied = handle.read()
-    if not 1 <= len(copied) <= 1000:
-        print("error: copied entry.txt is %d characters, outside the "
-              "1-1000 gate" % len(copied), file=sys.stderr)
+        copied_text = handle.read()
+    problem = measure(copied_text)
+    if problem is not None:
+        print("copied file failed the gate check: %s" % problem, file=sys.stderr)
         return 1
-    if len(copied) != len(text):
-        print("error: copied entry.txt is %d characters, expected %d"
-              % (len(copied), len(text)), file=sys.stderr)
-        return 1
-    print("wrote %s (%d bytes, %d characters, sha256 %s)"
-          % (target, size, len(copied), EXPECTED_SHA256))
+
+    print("wrote %s (%d characters)" % (target, len(text.rstrip("\n"))))
     return 0
 
 
